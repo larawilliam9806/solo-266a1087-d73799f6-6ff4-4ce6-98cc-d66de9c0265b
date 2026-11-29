@@ -9,6 +9,7 @@ class Settings:
     hard_ttl: float = 30.0
     upstream_timeout: float = 10.0
     port: int = 8000
+    cache_dir: str = "/var/lib/announcement-cache"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -18,6 +19,7 @@ class Settings:
             hard_ttl=float(os.environ.get("HARD_TTL_SECONDS", "30")),
             upstream_timeout=float(os.environ.get("UPSTREAM_TIMEOUT_SECONDS", "10")),
             port=int(os.environ.get("PORT", "8000")),
+            cache_dir=os.environ.get("CACHE_DIR", "/var/lib/announcement-cache"),
         )
 
     def validate(self) -> None:
@@ -27,3 +29,5 @@ class Settings:
             raise ValueError("HARD_TTL_SECONDS must be greater than SOFT_TTL_SECONDS")
         if self.upstream_timeout <= 0:
             raise ValueError("UPSTREAM_TIMEOUT_SECONDS must be > 0")
+        if not self.cache_dir:
+            raise ValueError("CACHE_DIR must not be empty")

@@ -20,8 +20,14 @@ class FakeClock:
 
 
 @pytest_asyncio.fixture
-async def proxy(origin):
-    settings = Settings(origin_url=origin, soft_ttl=5, hard_ttl=30, upstream_timeout=5)
+async def proxy(origin, tmp_path):
+    settings = Settings(
+        origin_url=origin,
+        soft_ttl=5,
+        hard_ttl=30,
+        upstream_timeout=5,
+        cache_dir=str(tmp_path / "cache"),
+    )
     p = AnnouncementProxy(settings, clock=FakeClock())
     yield p
     await p.close()

@@ -1,14 +1,22 @@
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 
 import aiohttp
 
 from .config import Settings
+from .store import CacheEntry, CacheStore, CacheStoreError
+
+logger = logging.getLogger(__name__)
 
 
 class UpstreamError(Exception):
     """Origin could not provide an announcement."""
+
+
+class CacheWriteError(UpstreamError):
+    """A confirmed announcement could not be persisted; old copy was kept."""
 
 
 class ControlError(Exception):
@@ -20,14 +28,6 @@ class ControlError(Exception):
         self.payload = payload
 
 
-@dataclass
-class CacheEntry:
-    body: bytes
-    etag: str | None
-    content_type: str
-    checked_at: float
-
-
 class AnnouncementProxy:
     """Single-process cache in front of the origin announcement endpoint.
 
@@ -35,16 +35,31 @@ class AnnouncementProxy:
       * age < soft_ttl          -> fresh, served without contacting origin
       * soft_ttl <= age < hard  -> serve stale immediately, revalidate in background
       * age >= hard, or no copy -> caller must wait for an origin revalidation
-    Verification always waits for the origin, using If-None-Match when a copy
-    exists. Concurrent revalidations are shared (single-flight).
+
+    Confirmation timestamps come from a wall clock and are persisted, so the
+    five- and thirty-second windows keep running across a restart (including
+    the time the service was stopped).  Verification always waits for the
+    origin, using If-None-Match when a copy exists.  Concurrent revalidations
+    are shared (single-flight).
+
+    A successful round-trip is only adopted after its complete record has been
+    written to disk.  If the write fails, the waiting caller sees an error and
+    the previous copy (with its original deadline) stays in place.
     """
 
-    def __init__(self, settings: Settings, clock=time.monotonic):
+    def __init__(
+        self,
+        settings: Settings,
+        clock=time.time,
+        store: CacheStore | None = None,
+    ):
         settings.validate()
         self.settings = settings
         self.clock = clock
         self.origin_url = settings.origin_url.rstrip("/")
-        self.entry: CacheEntry | None = None
+        self.store = store if store is not None else CacheStore(settings.cache_dir)
+        self.entry: CacheEntry | None = self.store.load()
+        self.restored = self.entry is not None
         self.origin_hits = 0
         self.not_modified_hits = 0
         self._lock: asyncio.Lock | None = None
@@ -111,22 +126,49 @@ class AnnouncementProxy:
             raise UpstreamError(f"origin unreachable: {exc.__class__.__name__}") from exc
 
     async def _do_revalidate(self) -> str:
-        """Run one origin round-trip. Leaves checked_at untouched on failure."""
-        etag = self.entry.etag if self.entry else None
+        """Run one origin round-trip and commit a confirmed reply to disk.
+
+        The current copy is left untouched until the new record is fully
+        written.  Any failure (origin, persistence, cancellation) therefore
+        preserves the previous copy and its confirmation deadline.
+        """
+        current = self.entry
+        etag = current.etag if current else None
         status, body, new_etag, ctype = await self._request_origin(etag)
         now = self.clock()
         if status == 304:
-            if self.entry is None:
+            if current is None:
                 raise UpstreamError("origin returned 304 but no cached copy exists")
-            self.entry.checked_at = now
-            return "not-modified"
-        self.entry = CacheEntry(
-            body=body,
-            etag=new_etag,
-            content_type=ctype,
-            checked_at=now,
-        )
-        return "updated"
+            candidate = CacheEntry(
+                body=current.body,
+                etag=current.etag,
+                content_type=current.content_type,
+                checked_at=now,
+            )
+            outcome = "not-modified"
+        else:
+            candidate = CacheEntry(
+                body=body,
+                etag=new_etag,
+                content_type=ctype,
+                checked_at=now,
+            )
+            outcome = "updated"
+
+        try:
+            await self.store.save(candidate)
+        except CacheStoreError as exc:
+            logger.error("announcement cache write failed: %s", exc)
+            raise CacheWriteError(f"cache write failed: {exc}") from exc
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # never let an I/O surprise escape the flight
+            logger.exception("unexpected announcement cache write failure")
+            raise CacheWriteError(f"cache write failed: {exc}") from exc
+
+        self.entry = candidate
+        self.restored = False
+        return outcome
 
     async def _ensure_revalidation(self, skip_if_fresh: bool = False) -> asyncio.Task | None:
         """Return the in-flight revalidation, starting one if none is running.
@@ -160,7 +202,8 @@ class AnnouncementProxy:
 
         if self.is_usable_stale():
             # Snapshot the copy before kicking off the refresh; the refresh may
-            # replace self.entry while we are not waiting for it.
+            # replace self.entry while we are not waiting for it.  Serving is
+            # immediate and unaffected by a slow or failing disk write.
             entry = self.entry
             assert entry is not None
             await self._ensure_revalidation()
@@ -195,6 +238,8 @@ class AnnouncementProxy:
             "hard_expired": age is not None and age >= self.settings.hard_ttl,
             "etag": self.entry.etag if self.entry else None,
             "revalidating": self._inflight is not None and not self._inflight.done(),
+            "restored_from_disk": self.restored,
+            "cache_dir": str(self.store.directory),
             "soft_ttl": self.settings.soft_ttl,
             "hard_ttl": self.settings.hard_ttl,
             "origin_hits": self.origin_hits,

@@ -26,13 +26,14 @@ async def origin():
 
 
 @pytest_asyncio.fixture
-async def proxy_url(origin):
+async def proxy_url(origin, tmp_path):
     settings = Settings(
         origin_url=origin,
         soft_ttl=0.3,
         hard_ttl=1.0,
         upstream_timeout=3.0,
         port=0,
+        cache_dir=str(tmp_path / "cache"),
     )
     runner, url = await _start(create_app(settings))
     yield url

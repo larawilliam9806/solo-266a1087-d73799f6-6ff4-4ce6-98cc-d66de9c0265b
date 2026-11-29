@@ -27,8 +27,14 @@ services:
       HARD_TTL_SECONDS: "30"
       UPSTREAM_TIMEOUT_SECONDS: "10"
       PORT: "8000"
+      CACHE_DIR: "/var/lib/announcement-cache"
     ports:
       - "8000:8000"
+    volumes:
+      - announcement-cache:/var/lib/announcement-cache
     depends_on:
       origin:
         condition: service_healthy
+
+volumes:
+  announcement-cache:

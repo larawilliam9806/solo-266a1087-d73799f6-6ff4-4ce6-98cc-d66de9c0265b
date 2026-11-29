@@ -24,6 +24,7 @@ const st = {
   inflight: $("st-inflight"),
   ttl: $("st-ttl"),
   hits: $("st-hits"),
+  durable: $("st-durable"),
 };
 
 function setBadge(text, kind) {
@@ -77,7 +78,12 @@ function renderRead(data) {
   if (stale) {
     setBadge("旧公告 · 已过期，正在后台核验", "stale");
   } else if (data.result === "cache") {
-    setBadge("缓存副本 · 仍在期限内", "fresh");
+    setBadge(
+      data.restored_from_disk
+        ? "缓存副本 · 重启后恢复，仍在期限内"
+        : "缓存副本 · 仍在期限内",
+      "fresh"
+    );
   } else {
     setBadge("刚刚回源确认", "fresh");
   }
@@ -96,7 +102,9 @@ async function doRead() {
     if (!ok) {
       setBadge("读取失败", "error");
       showError(
-        data.error === "origin_unavailable"
+        data.error === "cache_write_failed"
+          ? `源站已应答，但本地缓存写入失败，仍使用上一份公告（等待 ${elapsed} 秒后失败）。`
+          : data.error === "origin_unavailable"
           ? data.has_copy
             ? `源站未应答，旧公告已超过可展示期限（等待 ${elapsed} 秒后失败）。`
             : `源站未应答，且本地没有可用副本（等待 ${elapsed} 秒后失败）。`
@@ -128,7 +136,9 @@ async function doVerify() {
     if (!ok) {
       setBadge("核验失败", "error");
       showError(
-        data.error === "origin_unavailable"
+        data.error === "cache_write_failed"
+          ? `源站已应答，但本地缓存写入失败。上一份公告与期限保持不变（已等待 ${elapsed} 秒）。`
+          : data.error === "origin_unavailable"
           ? `源站未应答，核验失败（已等待 ${elapsed} 秒）。缓存期限保持不变。`
           : `核验失败（HTTP ${status}）。`
       );
@@ -172,6 +182,9 @@ function renderState(data) {
   st.inflight.textContent = cache.revalidating ? "是" : "否";
   st.ttl.textContent = `${cache.soft_ttl ?? "?"} 秒 / ${cache.hard_ttl ?? "?"} 秒`;
   st.hits.textContent = `${cache.origin_hits ?? 0} / ${cache.not_modified ?? 0}`;
+  if (!cache.present) st.durable.textContent = "无";
+  else if (cache.restored_from_disk) st.durable.textContent = "重启后已恢复";
+  else st.durable.textContent = "已保存";
 
   if (origin && !origin.error) {
     if (document.activeElement !== els.originText) {

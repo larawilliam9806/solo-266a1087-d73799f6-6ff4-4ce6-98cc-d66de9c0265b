@@ -145,6 +145,29 @@ async def test_concurrent_requests_share_upstream_flight(client, proxy_url, orig
     assert after - before == 1
 
 
+async def test_verify_write_failure_reports_error_and_keeps_copy(
+    client, proxy_url, origin, monkeypatch
+):
+    from app.store import CacheStore
+
+    await get_json(client, proxy_url + "/announcement")
+    await post_json(client, origin + "/admin/announcement", {"announcement": "写入失败"})
+
+    async def explode(self, entry):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(CacheStore, "save", explode)
+    status, data = await get_json(client, proxy_url + "/verify")
+    assert status == 502
+    assert data["error"] == "cache_write_failed"
+    assert data["has_copy"] is True
+
+    # The old announcement keeps being served from its unchanged deadline.
+    status, data = await get_json(client, proxy_url + "/announcement")
+    assert status == 200
+    assert data["announcement"] != "写入失败"
+
+
 async def test_control_endpoints_validate(client, proxy_url):
     status, data = await post_json(client, proxy_url + "/api/origin/delay", {"delay": -5})
     assert status == 400

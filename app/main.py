@@ -4,7 +4,7 @@ from pathlib import Path
 from aiohttp import web
 
 from .config import Settings
-from .proxy import AnnouncementProxy, ControlError, UpstreamError
+from .proxy import AnnouncementProxy, CacheWriteError, ControlError, UpstreamError
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 PROXY = web.AppKey("proxy", AnnouncementProxy)
@@ -27,13 +27,15 @@ def announcement_payload(proxy: AnnouncementProxy, entry, **extra) -> dict:
         "content_type": content_type,
         **extra,
         "age_seconds": None if proxy.age() is None else round(proxy.age(), 3),
+        "checked_at": proxy.entry.checked_at if proxy.entry else None,
         "etag": proxy.entry.etag if proxy.entry else None,
+        "restored_from_disk": proxy.restored,
     }
 
 
 def error_payload(proxy: AnnouncementProxy, exc: UpstreamError) -> dict:
     return {
-        "error": "origin_unavailable",
+        "error": "cache_write_failed" if isinstance(exc, CacheWriteError) else "origin_unavailable",
         "detail": str(exc),
         "result": "error",
         "age_seconds": None if proxy.age() is None else round(proxy.age(), 3),
